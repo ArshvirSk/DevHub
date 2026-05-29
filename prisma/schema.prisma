@@ -1,0 +1,983 @@
+// DevHub - Marketplace for Web Development Services
+// Database Schema
+
+generator client {
+  provider        = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// USERS & AUTHENTICATION
+// ============================================
+
+model User {
+  id            String   @id @default(cuid())
+  clerkId       String   @unique
+  email         String   @unique
+  firstName     String?
+  lastName      String?
+  imageUrl      String?
+  role          UserRole @default(BUYER)
+  
+  // Seller Profile (if role is SELLER)
+  businessName  String?
+  businessEmail String?
+  bio           String?  @db.Text
+  website       String?
+  portfolio     Json?    @default("[]") // Array of portfolio items
+  skills        Json?    @default("[]") // Array of skills/tags
+  timezone      String   @default("UTC")
+  currency      String   @default("USD")
+  
+  // Seller Settings
+  defaultHourlyRate Int?  @default(5000) // In cents ($50)
+  stripeAccountId   String? // For payouts
+  isVerified        Boolean @default(false)
+  rating            Float?  @default(0)
+  reviewCount       Int     @default(0)
+  
+  // Settings
+  settings      Json?    @default("{}")
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relations - Seller
+  listings       Listing[]
+  soldOrders     Order[]       @relation("SellerOrders")
+  
+  // Relations - Buyer
+  boughtOrders   Order[]       @relation("BuyerOrders")
+  
+  // Common Relations
+  timeEntries    TimeEntry[]
+  notifications  Notification[]
+  comments       Comment[]
+  reviews        Review[]      @relation("ReviewAuthor")
+  receivedReviews Review[]     @relation("ReviewTarget")
+  messages       Message[]     @relation("MessageSender")
+  
+  // Custom Services Relations
+  clients        Client[]      @relation("SellerClients")
+  customProjects Project[]     @relation("ProjectSeller")
+  customInvoices Invoice[]     @relation("InvoiceSeller")
+  
+  // Project Delivery & Revision Relations
+  deliveryComments ProjectDeliveryComment[] @relation("ProjectDeliveryCommentAuthor")
+  revisionComments ProjectRevisionComment[] @relation("ProjectRevisionCommentAuthor")
+  
+  @@index([clerkId])
+  @@index([email])
+  @@index([role])
+}
+
+enum UserRole {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+// ============================================
+// MARKETPLACE LISTINGS
+// ============================================
+
+model Listing {
+  id              String        @id @default(cuid())
+  sellerId        String
+  seller          User          @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  
+  // Basic Info
+  title           String
+  slug            String        @unique
+  description     String        @db.Text
+  shortDescription String?
+  
+  // Type & Category
+  type            ListingType
+  category        String
+  tags            Json?         @default("[]")
+  
+  // Pricing
+  price           Int           // Base price in cents
+  pricingType     PricingType   @default(FIXED)
+  
+  // For packages with tiers
+  packages        Json?         @default("[]") // [{name, price, features, deliveryDays, revisions}]
+  
+  // Media
+  thumbnailUrl    String?
+  images          Json?         @default("[]")
+  previewUrl      String?       // Live preview URL for templates
+  demoUrl         String?
+  
+  // Details
+  features        Json?         @default("[]")
+  requirements    String?       @db.Text // What seller needs from buyer
+  deliveryDays    Int           @default(7)
+  revisions       Int           @default(2)
+  
+  // Status
+  status          ListingStatus @default(DRAFT)
+  isActive        Boolean       @default(false)
+  isFeatured      Boolean       @default(false)
+  
+  // Stats
+  views           Int           @default(0)
+  orderCount      Int           @default(0)
+  rating          Float?        @default(0)
+  reviewCount     Int           @default(0)
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  publishedAt     DateTime?
+  
+  // Relations
+  orders          Order[]
+  reviews         Review[]
+  
+  @@index([sellerId])
+  @@index([type])
+  @@index([category])
+  @@index([status])
+  @@index([isActive])
+  @@index([slug])
+}
+
+enum ListingType {
+  WEBSITE_TEMPLATE   // Pre-built, one-time purchase
+  CUSTOM_WEBSITE     // Custom development service
+  WEB_APP            // Full web application
+  LANDING_PAGE       // Single page
+  MAINTENANCE        // Ongoing maintenance package
+  CONSULTATION       // Hourly consultation
+  OTHER
+}
+
+enum PricingType {
+  FIXED              // One-time payment
+  HOURLY             // Per hour
+  MONTHLY            // Subscription
+  CUSTOM             // Quote-based
+}
+
+enum ListingStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  PAUSED
+  REJECTED
+}
+
+// ============================================
+// CUSTOM SERVICES (CRM)
+// ============================================
+
+model Client {
+  id              String   @id @default(cuid())
+  sellerId        String
+  seller          User     @relation("SellerClients", fields: [sellerId], references: [id], onDelete: Cascade)
+  
+  name            String
+  email           String
+  phone           String?
+  company         String?
+  website         String?
+  address         String?  @db.Text
+  
+  // Settings
+  billingType     BillingType @default(HOURLY)
+  hourlyRate      Int?     // In cents
+  notes           String?  @db.Text
+  
+  // Portal
+  status          ClientStatus @default(ACTIVE)
+  portalSlug      String   @unique @default(cuid()) // Unique URL for their client portal
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  projects        Project[]
+  invoices        Invoice[]
+  
+  @@index([sellerId])
+  @@index([email])
+  @@index([portalSlug])
+}
+
+enum ClientStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  ARCHIVED
+}
+
+enum BillingType {
+  HOURLY
+  PROJECT
+  RETAINER
+}
+
+model Project {
+  id              String   @id @default(cuid())
+  sellerId        String
+  seller          User     @relation("ProjectSeller", fields: [sellerId], references: [id], onDelete: Cascade)
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  
+  name            String
+  description     String?  @db.Text
+  type            ProjectType @default(OTHER)
+  status          ProjectStatus @default(PLANNING)
+  priority        Priority @default(MEDIUM)
+  
+  // Financials
+  billingType     ProjectBillingType @default(FIXED)
+  budget          Int?     // In cents
+  spent           Int      @default(0) // In cents (calculated from time entries or manually)
+  hourlyRate      Int?     // In cents, for hourly billing
+  
+  // Timeline
+  startDate       DateTime?
+  deadline        DateTime?
+  progress        Int      @default(0) // 0-100%
+  completedTasks  Int      @default(0)
+  totalTasks      Int      @default(0)
+  
+  // Risk Management
+  riskLevel       RiskLevel @default(LOW)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  milestones      Milestone[]
+  tasks           Task[]
+  timeEntries     TimeEntry[]
+  invoices        Invoice[]
+  deliveries      ProjectDelivery[]
+  
+  @@index([sellerId])
+  @@index([clientId])
+  @@index([status])
+}
+
+enum ProjectType {
+  WEB_APP
+  MOBILE_APP
+  WEBSITE
+  API
+  CONSULTING
+  MAINTENANCE
+  OTHER
+}
+
+enum ProjectStatus {
+  PLANNING
+  IN_PROGRESS
+  REVIEW
+  DELIVERED
+  COMPLETED
+  ON_HOLD
+  CANCELLED
+}
+
+enum ProjectBillingType {
+  FIXED
+  HOURLY
+  RETAINER
+  MILESTONE
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// ============================================
+// MILESTONES
+// ============================================
+
+model Milestone {
+  id              String   @id @default(cuid())
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  
+  title           String
+  description     String?  @db.Text
+  status          MilestoneStatus @default(PENDING)
+  
+  dueDate         DateTime?
+  targetBudget    Int?     // In cents
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  deliveries      ProjectDelivery[]
+  
+  @@index([projectId])
+  @@index([status])
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  BLOCKED
+  CANCELLED
+}
+
+// ============================================
+// TASKS (Kanban Board)
+// ============================================
+
+model Task {
+  id              String   @id @default(cuid())
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  
+  // Content
+  title           String
+  description     String?  @db.Text
+  
+  // Status & Prioritization
+  status          TaskStatus @default(TODO)
+  priority        Priority @default(MEDIUM)
+  
+  // Ordering (for drag-and-drop within columns)
+  order           Int      @default(0)
+  
+  // Time Estimation & Tracking
+  estimatedMinutes Int?
+  actualMinutes    Int      @default(0) // Sum of timeEntries
+  
+  // Timeline
+  dueDate         DateTime?
+  
+  // Metadata
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  timeEntries     TimeEntry[]
+  comments        Comment[]
+  
+  @@index([projectId])
+  @@index([status])
+  @@index([priority])
+  @@index([dueDate])
+  @@unique([projectId, order])
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+  BLOCKED
+}
+
+model Invoice {
+  id              String   @id @default(cuid())
+  sellerId        String
+  seller          User     @relation("InvoiceSeller", fields: [sellerId], references: [id], onDelete: Cascade)
+  clientId        String
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  projectId       String?
+  project         Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  
+  invoiceNumber   String   @unique
+  status          InvoiceStatus @default(DRAFT)
+  
+  // Financials (all in cents)
+  subtotal        Int      @default(0)
+  tax             Int      @default(0)
+  total           Int      @default(0)
+  
+  items           Json?    @default("[]") // [{description, quantity, price, amount}]
+  notes           String?  @db.Text
+  
+  // Timeline
+  dueDate         DateTime?
+  paidAt          DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([sellerId])
+  @@index([clientId])
+  @@index([status])
+  @@index([invoiceNumber])
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  VIEWED
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+// ============================================
+// ORDERS (Replaces Client/Project relationship)
+// ============================================
+
+model Order {
+  id              String      @id @default(cuid())
+  orderNumber     String      @unique
+  
+  // Parties
+  buyerId         String
+  buyer           User        @relation("BuyerOrders", fields: [buyerId], references: [id], onDelete: Cascade)
+  sellerId        String
+  seller          User        @relation("SellerOrders", fields: [sellerId], references: [id], onDelete: Cascade)
+  
+  // What was ordered
+  listingId       String
+  listing         Listing     @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  packageName     String?     // If listing has packages
+  
+  // Order Details
+  title           String      // Can be customized from listing title
+  description     String?     @db.Text
+  requirements    String?     @db.Text // Buyer's requirements
+  
+  // Pricing
+  amount          Int         // Total in cents
+  platformFee     Int         @default(0) // Platform cut
+  sellerEarnings  Int         @default(0) // What seller gets
+  
+  // Timeline
+  deliveryDays    Int
+  revisions       Int         @default(2)
+  revisionsUsed   Int         @default(0)
+  deadline        DateTime?
+  
+  // Status
+  status          OrderStatus @default(PENDING_REQUIREMENTS)
+  
+  // URLs
+  workspaceUrl    String?     // Staging/preview URL for the work
+  liveUrl         String?     // Final live URL
+  
+  // Payment
+  paymentStatus   PaymentStatus @default(PENDING)
+  stripePaymentId String?
+  paidAt          DateTime?
+  
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  startedAt       DateTime?
+  completedAt     DateTime?
+  
+  // Relations
+  revisionRequests RevisionRequest[]
+  deliveries       Delivery[]
+  messages         Message[]
+  files            File[]
+  timeEntries      TimeEntry[]
+  
+  @@index([buyerId])
+  @@index([sellerId])
+  @@index([listingId])
+  @@index([status])
+  @@index([orderNumber])
+}
+
+enum OrderStatus {
+  PENDING_REQUIREMENTS  // Waiting for buyer to submit requirements
+  REQUIREMENTS_SUBMITTED
+  IN_PROGRESS
+  DELIVERED             // Seller submitted delivery
+  REVISION_REQUESTED    // Buyer requested changes
+  COMPLETED             // Buyer approved
+  CANCELLED
+  DISPUTED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  PAID
+  REFUNDED
+  FAILED
+}
+
+// ============================================
+// REVISION REQUESTS (Visual Feedback/Change Management)
+// ============================================
+
+model RevisionRequest {
+  id              String              @id @default(cuid())
+  orderId         String
+  order           Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  // Revision Details
+  title           String
+  description     String              @db.Text
+  
+  // Visual Feedback Data
+  screenshotUrl   String?             // Screenshot with annotations
+  pageUrl         String?             // URL of the page being annotated
+  elementSelector String?             // CSS selector of annotated element
+  annotations     Json?               @default("[]") // Drawing/annotation data
+  coordinates     Json?               // {x, y, width, height} of selection
+  
+  // Status
+  status          RevisionStatus      @default(PENDING)
+  priority        Priority            @default(MEDIUM)
+  
+  // Response
+  sellerResponse  String?             @db.Text
+  respondedAt     DateTime?
+  
+  // Is this an extra revision (beyond included)?
+  isExtra         Boolean             @default(false)
+  extraCost       Int?                // Cost if extra
+  
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  resolvedAt      DateTime?
+  
+  // Relations
+  comments        Comment[]
+  
+  @@index([orderId])
+  @@index([status])
+}
+
+enum RevisionStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  DECLINED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+// ============================================
+// DELIVERIES
+// ============================================
+
+model Delivery {
+  id              String         @id @default(cuid())
+  orderId         String
+  order           Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  // Delivery Info
+  title           String
+  description     String?        @db.Text
+  version         Int            @default(1)
+  
+  // Preview
+  previewUrl      String?
+  
+  // Files
+  files           Json?          @default("[]") // [{name, url, size, type}]
+  
+  // Status
+  status          DeliveryStatus @default(SUBMITTED)
+  
+  // Buyer Response
+  buyerFeedback   String?        @db.Text
+  reviewedAt      DateTime?
+  
+  submittedAt     DateTime       @default(now())
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  
+  @@index([orderId])
+  @@index([status])
+}
+
+enum DeliveryStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  REVISION_REQUESTED
+  APPROVED
+}
+
+// ============================================
+// PROJECT DELIVERIES & HANDOVERS
+// ============================================
+
+model ProjectDelivery {
+  id              String   @id @default(cuid())
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestoneId     String?
+  milestone       Milestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  
+  // Content
+  title           String
+  description     String?  @db.Text
+  version         Int      @default(1)
+  
+  // URLs & Links
+  previewUrl      String?  // Live preview/staging URL
+  liveUrl         String?  // Production URL (after approval)
+  
+  // Files
+  files           Json?    @default("[]") // [{name, url, size, type, uploadedAt}]
+  
+  // Status
+  status          ProjectDeliveryStatus @default(SUBMITTED)
+  
+  // Client Feedback
+  clientFeedback  String?  @db.Text
+  clientApprovedAt DateTime?
+  
+  // Timeline
+  submittedAt     DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  revisions       ProjectRevision[]
+  comments        ProjectDeliveryComment[]
+  
+  @@index([projectId])
+  @@index([milestoneId])
+  @@index([status])
+  @@index([submittedAt])
+}
+
+enum ProjectDeliveryStatus {
+  SUBMITTED         // Waiting for client review
+  UNDER_REVIEW      // Client is reviewing
+  REVISION_REQUESTED // Client wants changes
+  APPROVED          // Client approved
+  COMPLETED         // Officially handed over
+  REJECTED          // Client rejected
+}
+
+// ============================================
+// PROJECT REVISIONS (Visual Feedback)
+// ============================================
+
+model ProjectRevision {
+  id              String   @id @default(cuid())
+  deliveryId      String
+  delivery        ProjectDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  
+  // Revision Details
+  title           String
+  description     String   @db.Text
+  
+  // Visual Feedback - Annotate specific parts of website
+  screenshotUrl   String?  // Screenshot with annotations
+  pageUrl         String?  // URL of the page being reviewed
+  elementSelector String?  // CSS selector of annotated element (e.g., ".hero-button")
+  
+  // Annotation Data - stores drawing/markup on the screenshot
+  annotations     Json?    @default("[]") // [{x, y, color, text, type: 'circle'|'arrow'|'text'|'highlight'}]
+  coordinates     Json?    // {x, y, width, height} - position of annotated area
+  
+  // Status & Priority
+  status          ProjectRevisionStatus @default(PENDING)
+  priority        Priority @default(MEDIUM)
+  
+  // Seller Response
+  sellerResponse  String?  @db.Text
+  respondedAt     DateTime?
+  
+  // Timeline
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  resolvedAt      DateTime?
+  
+  // Relations
+  comments        ProjectRevisionComment[]
+  
+  @@index([deliveryId])
+  @@index([status])
+  @@index([priority])
+}
+
+enum ProjectRevisionStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  DECLINED
+}
+
+// ============================================
+// PROJECT DELIVERY COMMENTS
+// ============================================
+
+model ProjectDeliveryComment {
+  id              String   @id @default(cuid())
+  deliveryId      String
+  delivery        ProjectDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  
+  authorId        String
+  author          User     @relation("ProjectDeliveryCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  
+  content         String   @db.Text
+  attachments     Json?    @default("[]")
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([deliveryId])
+  @@index([authorId])
+}
+
+// ============================================
+// PROJECT REVISION COMMENTS (Visual Feedback)
+// ============================================
+
+model ProjectRevisionComment {
+  id              String   @id @default(cuid())
+  revisionId      String
+  revision        ProjectRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  
+  authorId        String
+  author          User     @relation("ProjectRevisionCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  
+  content         String   @db.Text
+  attachments     Json?    @default("[]")
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([revisionId])
+  @@index([authorId])
+}
+
+// ============================================
+// REVIEWS
+// ============================================
+
+model Review {
+  id              String   @id @default(cuid())
+  
+  // Who wrote it
+  authorId        String
+  author          User     @relation("ReviewAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  
+  // Who/What is being reviewed
+  targetUserId    String?
+  targetUser      User?    @relation("ReviewTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
+  listingId       String?
+  listing         Listing? @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  
+  rating          Int      // 1-5
+  title           String?
+  content         String   @db.Text
+  
+  // Seller can respond
+  sellerResponse  String?  @db.Text
+  respondedAt     DateTime?
+  
+  isVerifiedPurchase Boolean @default(true)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([authorId])
+  @@index([targetUserId])
+  @@index([listingId])
+}
+
+// ============================================
+// TIME TRACKING
+// ============================================
+
+model TimeEntry {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderId         String?
+  order           Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  projectId       String?
+  project         Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  taskId          String?
+  task            Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  
+  description     String?
+
+  startTime       DateTime
+  endTime         DateTime?
+  duration        Int      @default(0) // In seconds
+  
+  isBillable      Boolean  @default(true)
+  hourlyRate      Int?
+  
+  isRunning       Boolean  @default(false)
+  pausedAt        DateTime?
+  pausedDuration  Int      @default(0) // In minutes
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId])
+  @@index([orderId])
+  @@index([projectId])
+  @@index([taskId])
+  @@index([startTime])
+}
+
+// ============================================
+// FILES
+// ============================================
+
+model File {
+  id              String   @id @default(cuid())
+  orderId         String?
+  order           Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  
+  name            String
+  originalName    String
+  mimeType        String
+  size            Int
+  url             String
+  storageKey      String
+  
+  uploadedById    String
+  category        String?  // 'requirement', 'delivery', 'revision', etc.
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([orderId])
+  @@index([uploadedById])
+}
+
+// ============================================
+// MESSAGES
+// ============================================
+
+model Message {
+  id              String   @id @default(cuid())
+  orderId         String
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  senderId        String
+  sender          User     @relation("MessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  
+  content         String   @db.Text
+  
+  isRead          Boolean  @default(false)
+  readAt          DateTime?
+  
+  attachments     Json?    @default("[]")
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([orderId])
+  @@index([senderId])
+  @@index([isRead])
+}
+
+// ============================================
+// COMMENTS (On revision requests & tasks)
+// ============================================
+
+model Comment {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  revisionRequestId String?
+  revisionRequest   RevisionRequest? @relation(fields: [revisionRequestId], references: [id], onDelete: Cascade)
+  
+  taskId          String?
+  task            Task?    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  
+  content         String   @db.Text
+  attachments     Json?    @default("[]")
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([revisionRequestId])
+  @@index([taskId])
+  @@index([userId])
+}
+
+// ============================================
+// NOTIFICATIONS
+// ============================================
+
+model Notification {
+  id              String           @id @default(cuid())
+  userId          String
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type            String // Changed from enum to string to support more types flexibly
+  title           String
+  message         String
+  
+  linkUrl         String?
+  linkText        String?
+  
+  isRead          Boolean          @default(false)
+  readAt          DateTime?
+  
+  metadata        Json?            @default("{}")
+  
+  createdAt       DateTime         @default(now())
+  
+  @@index([userId, isRead])
+  @@index([createdAt])
+}
+
+enum NotificationType {
+  // Order lifecycle
+  ORDER_PLACED
+  ORDER_REQUIREMENTS_SUBMITTED
+  ORDER_STARTED
+  ORDER_DELIVERED
+  ORDER_COMPLETED
+  ORDER_CANCELLED
+  
+  // Revisions
+  REVISION_REQUESTED
+  REVISION_COMPLETED
+  
+  // Messages
+  NEW_MESSAGE
+  
+  // Reviews
+  NEW_REVIEW
+  
+  // Payments
+  PAYMENT_RECEIVED
+  PAYOUT_SENT
+  
+  // Seller
+  LISTING_APPROVED
+  LISTING_REJECTED
+  NEW_ORDER
+}
+
+// ============================================
+// CATEGORIES (For marketplace organization)
+// ============================================
+
+model Category {
+  id              String   @id @default(cuid())
+  name            String
+  slug            String   @unique
+  description     String?
+  icon            String?
+  parentId        String?
+  order           Int      @default(0)
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([slug])
+  @@index([parentId])
+}
